@@ -1,0 +1,35 @@
+global:
+  scrape_interval:     15s   # Pull metrics from every target every 15 seconds
+  evaluation_interval: 15s   # Evaluate alerting rules every 15 seconds
+
+scrape_configs:
+
+  # Prometheus scrapes itself so you can monitor its own health in Grafana
+  - job_name: prometheus
+    static_configs:
+      - targets: [ 'localhost:9090' ]
+
+  # Spring Boot services run on the HOST machine (started from IntelliJ/Maven).
+  # From inside a Docker container, host.docker.internal resolves to the host IP.
+  # On Windows with Docker Desktop this works out of the box.
+  # Each service exposes /actuator/prometheus via micrometer-registry-prometheus.
+
+  - job_name: gateway
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [ 'host.docker.internal:8080' ]
+
+  - job_name: transaction-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [ 'host.docker.internal:8081' ]
+
+  - job_name: fraud-engine
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [ 'host.docker.internal:8082' ]
+
+  - job_name: notification-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [ 'host.docker.internal:8083' ]

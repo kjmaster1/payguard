@@ -1,0 +1,146 @@
+services:
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Apache Kafka 3.9 — KRaft mode (no Zookeeper required since Kafka 3.3).
+  # Uses the official apache/kafka Docker image.
+  #
+  # Two listeners are configured:
+  #   PLAINTEXT  kafka:9092   — used by services INSIDE Docker network
+  #   EXTERNAL   localhost:9094 — used by services running on your HOST
+  #                               (i.e., during local development in IntelliJ)
+  #
+  # Your Spring Boot application.yml files reference localhost:9094.
+  # Docker-internal services reference kafka:9092 (set when dockerised).
+  # ─────────────────────────────────────────────────────────────────────────
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: payguard-kafka
+    ports:
+      - "9094:9094"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://kafka:9092,CONTROLLER://kafka:9093,EXTERNAL://0.0.0.0:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    healthcheck:
+      test: /opt/kafka/bin/kafka-topics.sh --list --bootstrap-server kafka:9092
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Kafka UI — web dashboard to inspect topics, consumer groups, messages.
+  # Accessible at http://localhost:8090
+  # Invaluable during development to verify events flow correctly.
+  # ─────────────────────────────────────────────────────────────────────────
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: payguard-kafka-ui
+    ports:
+      - "8090:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: payguard-local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # PostgreSQL — single instance, three databases.
+  # Database-per-service pattern: each service owns its schema completely.
+  # The init script creates the three databases on first startup.
+  #
+  # Ports:  5432 (host) → 5432 (container)
+  # ─────────────────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16
+    container_name: payguard-postgres
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: payguard
+      POSTGRES_PASSWORD: payguard
+      POSTGRES_DB: payguard
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payguard"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Zipkin — distributed trace collector and UI.
+  # Spring Boot services ship traces here via Micrometer Tracing + Brave.
+  # Accessible at http://localhost:9411
+  # ─────────────────────────────────────────────────────────────────────────
+  zipkin:
+    image: openzipkin/zipkin:3
+    container_name: payguard-zipkin
+    ports:
+      - "9411:9411"
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Prometheus — scrapes /actuator/prometheus on all four Spring Boot services.
+  # Uses the pull model: Prometheus fetches metrics on a 15-second interval.
+  # Accessible at http://localhost:9090
+  # ─────────────────────────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    container_name: payguard-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.enable-lifecycle'   # allows POST /-/reload to hot-reload config
+    extra_hosts:
+      # On Windows/Mac Docker Desktop, host.docker.internal resolves to the host IP.
+      # Prometheus uses this to reach Spring Boot services running on your machine.
+      - "host.docker.internal:host-gateway"
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Grafana — visualises Prometheus metrics.
+  # Datasource and dashboard are provisioned automatically from files —
+  # no manual UI setup required after docker compose up.
+  # Accessible at http://localhost:3000  (admin / payguard)
+  # ─────────────────────────────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:10.4.3
+    container_name: payguard-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: payguard
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
+volumes:
+  postgres_data:
+    name: payguard-postgres-data
+  prometheus_data:
+    name: payguard-prometheus-data
+  grafana_data:
+    name: payguard-grafana-data

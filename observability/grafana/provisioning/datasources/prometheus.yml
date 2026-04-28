@@ -1,0 +1,10 @@
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus          # This UID is referenced in dashboard JSON panel targets
+    type: prometheus
+    access: proxy            # Grafana container proxies requests to Prometheus container
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false          # Prevent accidental changes through the UI

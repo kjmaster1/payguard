@@ -1,0 +1,81 @@
+spring:
+  application:
+    name: gateway
+
+  # DO NOT set spring.threads.virtual.enabled here.
+  # The gateway runs on WebFlux/Netty (non-blocking event loop), not Tomcat.
+  # Virtual threads are a servlet-stack replacement for Tomcat's thread pool —
+  # they have no meaning in a reactive context and would cause startup errors.
+
+  cloud:
+    gateway:
+      # Global CORS — allows browser clients and the Swagger UI on each service
+      # to call the gateway from any origin in development.
+      globalcors:
+        corsConfigurations:
+          '[/**]':
+            allowedOrigins: "*"
+            allowedMethods: "*"
+            allowedHeaders: "*"
+
+      # Default filters apply to every route.
+      # AddRequestHeader stamps every forwarded request with a gateway identifier
+      # so backend service logs show where the request entered the system.
+      default-filters:
+        - AddRequestHeader=X-PayGuard-Source, gateway
+
+      routes:
+        # ── Transaction Service (port 8081) ──────────────────────────────────
+        # Handles payment creation and account queries.
+        - id: transaction-service
+          uri: http://localhost:8081
+          predicates:
+            - Path=/api/v1/transactions/**, /api/v1/accounts/**
+
+        # ── Fraud Engine (port 8082) ──────────────────────────────────────────
+        # Exposes read-only fraud decision queries.
+        - id: fraud-engine
+          uri: http://localhost:8082
+          predicates:
+            - Path=/api/v1/fraud/**
+
+        # ── Notification Service (port 8083) ──────────────────────────────────
+        # Alert queries and the acknowledge endpoint.
+        - id: notification-service
+          uri: http://localhost:8083
+          predicates:
+            - Path=/api/v1/alerts/**
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # "gateway" exposes /actuator/gateway/routes — useful to verify routing at runtime
+        include: health, info, prometheus, metrics, gateway
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  tracing:
+    # Sample every request in dev so every trace appears in Zipkin.
+    # In production this would be 0.1 (10%) to reduce overhead.
+    sampling:
+      probability: 1.0
+  zipkin:
+    tracing:
+      endpoint: http://localhost:9411/api/v2/spans
+
+# Include trace/span IDs in every log line — same pattern used in backend services.
+# When a request flows gateway → transaction-service → fraud-engine, all log lines
+# share the same traceId, making it trivial to correlate events across services in Zipkin.
+logging:
+  pattern:
+    level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"
+  level:
+    org.springframework.cloud.gateway: INFO
+    com.payguard: DEBUG

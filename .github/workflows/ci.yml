@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    name: Build & Test (JDK 21)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      # Temurin is the Eclipse Foundation's production-grade OpenJDK distribution.
+      # cache: maven tells setup-java to cache ~/.m2/repository automatically,
+      # keyed on pom.xml hashes — cleaner than a manual actions/cache step.
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      # Install all modules without running tests first.
+      # payguard-common must land in the local Maven cache before any service
+      # module can resolve it as a dependency.
+      - name: Install all modules (skip tests)
+        run: mvn --batch-mode --no-transfer-progress clean install -DskipTests
+
+      # Run the full test suite across the three service modules.
+      # Testcontainers spins up real PostgreSQL and Kafka Docker containers —
+      # ubuntu-latest GitHub Actions runners have Docker pre-installed,
+      # so no additional setup is required.
+      # payguard-common and payguard-gateway have no runnable tests.
+      - name: Run all tests
+        run: |
+          mvn --batch-mode --no-transfer-progress test \
+            -pl payguard-transaction-service,payguard-fraud-engine,payguard-notification-service
+
+      # Preserve Surefire XML reports even when tests fail so CI shows
+      # exactly which tests failed rather than just "BUILD FAILURE".
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: '**/target/surefire-reports/'
+          retention-days: 7
